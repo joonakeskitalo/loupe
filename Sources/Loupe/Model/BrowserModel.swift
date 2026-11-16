@@ -1214,7 +1214,23 @@ final class BrowserModel {
     var isViewerPresented = false {
         didSet {
             if isViewerPresented && showAudioPlayer { showAudioPlayer = false }
+            if !isViewerPresented { viewerDuplicates.removeAll() }
         }
+    }
+    /// Extra side-by-side copies of an item in the viewer, keyed by item id.
+    /// Each copy is an independent view (own scroll, zoom, page) of the same
+    /// file. Cleared when the viewer closes.
+    var viewerDuplicates: [URL: Int] = [:]
+    /// Adds another side-by-side view of the item currently shown in the viewer
+    /// (the primary item when several are selected).
+    func duplicateViewerItem() {
+        guard isViewerPresented, let item = selectedMediaItem ?? selectedMediaItems.first else { return }
+        viewerDuplicates[item.id, default: 0] += 1
+    }
+    /// Removes one extra view of the given item.
+    func removeViewerDuplicate(_ id: URL) {
+        guard let n = viewerDuplicates[id] else { return }
+        if n <= 1 { viewerDuplicates[id] = nil } else { viewerDuplicates[id] = n - 1 }
     }
 
     /// Whether the film strip of thumbnails is shown in the single-item viewer.

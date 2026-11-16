@@ -43,7 +43,13 @@ struct MediaViewer: View {
         return selected
     }
 
-    private var isMulti: Bool { items.count > 1 }
+    /// The tiles to lay out: each shown item followed by its duplicate views.
+    private var tiles: [MediaItem] {
+        items.flatMap { item in
+            [item] + Array(repeating: item, count: model.viewerDuplicates[item.id] ?? 0)
+        }
+    }
+    private var isMulti: Bool { tiles.count > 1 }
 
     /// True when the single-item view is showing a zoomable image.
     private var showingSingleImage: Bool {
@@ -78,7 +84,7 @@ struct MediaViewer: View {
                 if items.isEmpty {
                     Text("No selection").foregroundStyle(.secondary)
                 } else if isMulti {
-                    MultiGrid(model: model, items: items)
+                    MultiGrid(model: model, items: tiles)
                 } else {
                     // No `.id(...)` here: reusing the same underlying view across
                     // navigation lets the image swap + refit happen in one pass,
@@ -205,6 +211,10 @@ struct MediaViewer: View {
             },
             onArrow: { forward, shift in handleArrow(forward: forward, shift: shift) }
         ))
+        // Drop duplicate views of items that are no longer shown.
+        .onChange(of: items.map(\.id)) { _, ids in
+            model.viewerDuplicates = model.viewerDuplicates.filter { ids.contains($0.key) }
+        }
         .onChange(of: items.first?.id) { _, _ in
             if !showingSingleVideo {
                 videoController = nil
@@ -302,7 +312,9 @@ struct MediaViewer: View {
     private var captionBar: some View {
         HStack {
             if isMulti {
-                Text("\(items.count) items selected")
+                Text(tiles.count == items.count
+                     ? "\(items.count) items selected"
+                     : "\(items.count) items, \(tiles.count) views")
                 if flaggedShownCount > 0 {
                     flagChip(text: "\(flaggedShownCount) flagged")
                 }
@@ -761,6 +773,8 @@ struct MediaViewer: View {
             }
             // Y opens the free-text tag input for the shown item(s).
             hotkey("y", []) { model.beginTagging() }
+            // D adds another side-by-side view of the current item.
+            hotkey("d", []) { model.duplicateViewerItem() }
             // R switches a RAW between its embedded preview and a
             // full-resolution development.
             if let rawItem = singleRAWItem {
@@ -1006,7 +1020,7 @@ private struct MultiGrid: View {
                         ForEach(0..<layout.cols, id: \.self) { col in
                             let index = row * layout.cols + col
                             if index < items.count {
-                                cell(items[index])
+                                cell(items[index], index: index)
                             } else {
                                 // Keep the grid shape with empty slots.
                                 Color.clear
@@ -1029,7 +1043,7 @@ private struct MultiGrid: View {
     @ViewBuilder
     private var flagHotkeys: some View {
         ZStack {
-            ForEach(Array(items.prefix(9).enumerated()), id: \.element.id) { index, item in
+            ForEach(Array(items.prefix(9).enumerated()), id: \.offset) { index, item in
                 Button {
                     model.toggleFlag(id: item.id)
                 } label: { EmptyView() }
@@ -1042,17 +1056,34 @@ private struct MultiGrid: View {
         .accessibilityHidden(true)
     }
 
-    private func cell(_ item: MediaItem) -> some View {
+    @ViewBuilder
+    private func cell(_ item: MediaItem, index: Int) -> some View {
+        let isCopy = items[..<index].contains { $0.id == item.id }
         VStack(spacing: 4) {
             // Tie the cell's identity to the item so its per-cell zoom state is
             // reset when a grid position maps to a different image, rather than
             // inheriting the previous item's zoom.
             GridPreview(item: item)
-                .id(item.id)
+                .id("\(item.id.absoluteString)#\(items[..<index].filter { $0.id == item.id }.count)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: 0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .topLeading) { cellBadges(for: item) }
+                .overlay(alignment: .topLeading) { cellBadges(for: item, index: index) }
+                .overlay(alignment: .topTrailing) {
+                    if isCopy {
+                        Button { model.removeViewerDuplicate(item.id) } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 18, height: 18)
+                                .background(.black.opacity(0.55), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .padding(6)
+                        .help("Close this view")
+                    }
+                }
                 .onSecondaryClick { model.toggleFlag(id: item.id) }
             Text(item.name)
                 .font(.caption)
@@ -1067,8 +1098,8 @@ private struct MultiGrid: View {
     /// badge when the tile is flagged, so the number-key mapping is discoverable
     /// and the flag state is visible at a glance.
     @ViewBuilder
-    private func cellBadges(for item: MediaItem) -> some View {
-        let position = items.firstIndex(where: { $0.id == item.id }).map { $0 + 1 }
+    private func cellBadges(for item: MediaItem, index: Int) -> some View {
+        let position: Int? = index + 1
         HStack(spacing: 4) {
             if let position, position <= 9 {
                 Text("\(position)")
