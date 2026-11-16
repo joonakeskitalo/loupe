@@ -187,6 +187,16 @@ struct LoupeCommands: Commands {
                 .keyboardShortcut(.downArrow, modifiers: .command)
                 .disabled(!hasSelection)
 
+            // Opens the selection in a new window, so the same file (e.g. a
+            // PDF) can be viewed in several windows with independent scroll/zoom.
+            Button("Open in New Window") { model?.openInNewWindow() }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(!hasSelection)
+            // Opens the selection in a new window, so the same file (e.g. a
+            // PDF) can be viewed in several windows with independent scroll/zoom.
+            Button("Open in New Window") { model?.openInNewWindow() }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(!hasSelection)
             Button("Reveal in Finder") { model?.revealInFinder() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!hasSelection)

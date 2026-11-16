@@ -1036,6 +1036,12 @@ struct BrowserGridView: View {
         Button("Open with Default App\(suffix)") {
             model.openInDefaultApp(item)
         }
+        Button("Open in New Window\(suffix)") {
+            model.openInNewWindow(item)
+        }
+        Button("Open in New Window\(suffix)") {
+            model.openInNewWindow(item)
+        }
         Button("Reveal in Finder\(suffix)") {
             model.revealInFinder(item)
         }

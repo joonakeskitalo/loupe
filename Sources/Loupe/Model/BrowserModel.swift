@@ -4646,6 +4646,16 @@ final class BrowserModel {
         }
     }
 
+    /// Opens the given items (or the current selection) in a new window, even if
+    /// they're already open elsewhere. Each window has its own model, so the same
+    /// file (e.g. a PDF) can be viewed in several windows with independent
+    /// scroll, zoom, and selection.
+    func openInNewWindow(_ item: MediaItem? = nil) {
+        let urls = actionURLs(preferring: item)
+        guard !urls.isEmpty else { return }
+        OpenURLBridge.shared.open?(urls)
+    }
+
     /// Reveal the given items (or the current selection) in Finder.
     func revealInFinder(_ item: MediaItem? = nil) {
         let urls = actionURLs(preferring: item)
