@@ -19,6 +19,7 @@ struct BrowserListView: View {
     /// Set when selection changes via a click, so the auto-scroll (used for
     /// keyboard navigation) doesn't yank a clicked, already-visible item.
     @State private var suppressNextScroll = false
+    @State private var availableWidth: CGFloat = .infinity
 
     /// Vertical gap below each group (except the last) that separates adjacent
     /// sections when grouping is active, so sections read as distinct.
@@ -209,6 +210,14 @@ struct BrowserListView: View {
                 .onKeyPress { press in handleKey(press) }
             }
         }
+        .environment(\.listColumns, columns)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { availableWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, w in availableWidth = w }
+            }
+        )
     }
 
     @ViewBuilder
@@ -251,20 +260,31 @@ struct BrowserListView: View {
     /// Column header row, aligned with the row layout in `ListRowView`. Each
     /// header is a button: clicking sorts by that column, clicking the active
     /// column again flips the direction.
+    private var columns: ListColumns {
+        ListColumns.visible(width: availableWidth, thumbSize: thumbSize)
+    }
     private var header: some View {
         HStack(spacing: ListRowMetrics.columnSpacing) {
             // Thumbnail + name share the leading flexible column.
             columnHeader("Name", sort: .name, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, thumbSize + ListRowMetrics.columnSpacing)
-            columnHeader("Type", sort: .type, alignment: .leading)
-                .frame(width: ListRowMetrics.typeWidth, alignment: .leading)
-            columnHeader("Created", sort: .dateCreated, alignment: .leading)
-                .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
-            columnHeader("Modified", sort: .dateModified, alignment: .leading)
-                .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
-            columnHeader("Size", sort: .size, alignment: .trailing)
-                .frame(width: ListRowMetrics.sizeWidth, alignment: .trailing)
+            if columns.contains(.type) {
+                columnHeader("Type", sort: .type, alignment: .leading)
+                    .frame(width: ListRowMetrics.typeWidth, alignment: .leading)
+            }
+            if columns.contains(.created) {
+                columnHeader("Created", sort: .dateCreated, alignment: .leading)
+                    .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
+            }
+            if columns.contains(.modified) {
+                columnHeader("Modified", sort: .dateModified, alignment: .leading)
+                    .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
+            }
+            if columns.contains(.size) {
+                columnHeader("Size", sort: .size, alignment: .trailing)
+                    .frame(width: ListRowMetrics.sizeWidth, alignment: .trailing)
+            }
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
@@ -598,15 +618,58 @@ struct BrowserListView: View {
 
 /// Fixed metrics shared by the list header and its rows so columns line up.
 enum ListRowMetrics {
+    /// Narrowest the name column may get before other columns are dropped.
+    static let minNameWidth: CGFloat = 200
     static let columnSpacing: CGFloat = 12
     static let typeWidth: CGFloat = 180
     static let dateWidth: CGFloat = 140
     static let sizeWidth: CGFloat = 80
 }
 
+/// Optional list columns, hidden least-relevant first when the list is narrow.
+struct ListColumns: OptionSet {
+    let rawValue: Int
+    static let size = ListColumns(rawValue: 1)
+    static let modified = ListColumns(rawValue: 2)
+    static let created = ListColumns(rawValue: 4)
+    static let type = ListColumns(rawValue: 8)
+    static let all: ListColumns = [.size, .modified, .created, .type]
+
+    /// Keeps columns in priority order (size, modified, created, type) while
+    /// the name column still gets at least `minNameWidth`.
+    static func visible(width: CGFloat, thumbSize: CGFloat) -> ListColumns {
+        let spacing = ListRowMetrics.columnSpacing
+        var remaining = width - 24 - thumbSize - spacing - ListRowMetrics.minNameWidth
+        var result: ListColumns = []
+        let ordered: [(ListColumns, CGFloat)] = [
+            (.size, ListRowMetrics.sizeWidth),
+            (.modified, ListRowMetrics.dateWidth),
+            (.created, ListRowMetrics.dateWidth),
+            (.type, ListRowMetrics.typeWidth),
+        ]
+        for (column, w) in ordered {
+            guard remaining >= w + spacing else { break }
+            remaining -= w + spacing
+            result.insert(column)
+        }
+        return result
+    }
+}
+
+private struct ListColumnsKey: EnvironmentKey {
+    static let defaultValue: ListColumns = .all
+}
+extension EnvironmentValues {
+    var listColumns: ListColumns {
+        get { self[ListColumnsKey.self] }
+        set { self[ListColumnsKey.self] = newValue }
+    }
+}
+
 /// A single file row: small thumbnail, filename, creation & modification dates,
 /// and size.
 private struct ListRowView: View {
+    @Environment(\.listColumns) private var columns
     let item: MediaItem
     let thumbSize: Double
     /// When false (smallest row size), show a file-type icon instead of a
@@ -714,21 +777,26 @@ private struct ListRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            typeColumn
-                .frame(width: ListRowMetrics.typeWidth, alignment: .leading)
-
-            Text(dateString(item.creationDate))
-                .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
-                .foregroundStyle(.secondary)
-
-            Text(dateString(item.modificationDate))
-                .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
-                .foregroundStyle(.secondary)
-
-            Text(Self.byteFormatter.string(fromByteCount: item.fileSize))
-                .frame(width: ListRowMetrics.sizeWidth, alignment: .trailing)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            if columns.contains(.type) {
+                typeColumn
+                    .frame(width: ListRowMetrics.typeWidth, alignment: .leading)
+            }
+            if columns.contains(.created) {
+                Text(dateString(item.creationDate))
+                    .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
+                    .foregroundStyle(.secondary)
+            }
+            if columns.contains(.modified) {
+                Text(dateString(item.modificationDate))
+                    .frame(width: ListRowMetrics.dateWidth, alignment: .leading)
+                    .foregroundStyle(.secondary)
+            }
+            if columns.contains(.size) {
+                Text(Self.byteFormatter.string(fromByteCount: item.fileSize))
+                    .frame(width: ListRowMetrics.sizeWidth, alignment: .trailing)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         }
         .font(.callout)
         .padding(.horizontal, 12)
