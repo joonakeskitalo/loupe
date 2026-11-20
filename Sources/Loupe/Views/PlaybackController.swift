@@ -61,6 +61,16 @@ protocol PlaybackController: ObservableObject {
     func endScrubbing()
 }
 
+extension PlaybackController {
+    /// Seeks in response to a sideways scroll over the video. Fingers moving
+    /// left (negative `dx`) seek backward, right (positive) seek forward. The step
+    /// scales with the clip length so long videos are still easy to traverse.
+    func scrubByScroll(dx: Double) {
+        let perPoint = max(0.05, duration / 1500)
+        skip(by: dx * perPoint)
+    }
+}
+
 /// Shared persistence for the video player volume so every player starts at the
 /// level the user last chose.
 enum PlaybackVolume {

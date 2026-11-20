@@ -363,7 +363,7 @@ struct AVVideoPlayerView: View {
             // nothing is drawn over the frame. It also handles the spacebar.
             // Wrapped in the zoom container so pinch/toolbar zoom scales the
             // picture without disturbing AVKit's internals.
-            ZoomableVideoContainer(zoom: zoom) {
+            ZoomableVideoContainer(zoom: zoom, onHorizontalScroll: { controller.scrubByScroll(dx: Double($0)) }) {
                 PlayerSurface(
                     player: controller.player,
                     onToggle: { controller.togglePlay() },
@@ -431,7 +431,7 @@ struct MPVVideoPlayerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZoomableVideoContainer(zoom: zoom) {
+            ZoomableVideoContainer(zoom: zoom, onHorizontalScroll: { controller.scrubByScroll(dx: Double($0)) }) {
                 MPVSurface(controller: controller, onPrevious: onPrevious, onNext: onNext,
                            onArrow: onArrow, capturesKeyboard: capturesKeyboard)
             }

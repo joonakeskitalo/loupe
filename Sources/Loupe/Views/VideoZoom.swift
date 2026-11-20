@@ -94,6 +94,10 @@ final class VideoZoomState: ObservableObject {
 /// without disturbing the video layer's frame production, so it stays smooth.
 struct ZoomableVideoContainer<Content: View>: View {
     @ObservedObject var zoom: VideoZoomState
+    /// Called with a horizontal scroll amount (points, fingers-right positive)
+    /// when the user scrolls sideways over the video. Backend agnostic: it's
+    /// caught here by an event monitor, so it works for AVFoundation and mpv.
+    var onHorizontalScroll: ((_ dx: CGFloat) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     @State private var dragStart: CGSize?
@@ -105,6 +109,7 @@ struct ZoomableVideoContainer<Content: View>: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
+            .background { HorizontalScrollCatcher(handler: onHorizontalScroll) }
             .gesture(panGesture)
             .gesture(magnifyGesture)
             .onAppear { zoom.viewportSize = geo.size }
@@ -351,5 +356,66 @@ struct VideoZoomControls: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+/// Invisible view that watches scroll-wheel events landing inside its bounds and
+/// forwards mostly-horizontal ones to `handler`, swallowing them so item
+/// navigation (`SwipeNavigator`) doesn't also fire. Uses a window-level local
+/// monitor because AVKit's and mpv's surfaces sit on top and take the events
+/// first (or drop them), which is why a plain scroll override was inconsistent
+/// between video types.
+private struct HorizontalScrollCatcher: NSViewRepresentable {
+    var handler: ((CGFloat) -> Void)?
+
+    func makeNSView(context: Context) -> CatcherView {
+        let v = CatcherView()
+        v.handler = handler
+        return v
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.handler = handler
+    }
+
+    static func dismantleNSView(_ nsView: CatcherView, coordinator: ()) {
+        nsView.removeMonitor()
+    }
+
+    final class CatcherView: NSView {
+        var handler: ((CGFloat) -> Void)? {
+            didSet { refresh() }
+        }
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            refresh()
+        }
+
+        private func refresh() {
+            if window != nil && handler != nil { install() } else { removeMonitor() }
+        }
+
+        private func install() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let handler = self.handler,
+                      let window = self.window, event.window === window else { return event }
+                let local = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(local) else { return event }
+                let dx = event.scrollingDeltaX
+                let dy = event.scrollingDeltaY
+                // Leave vertical / diagonal scrolls to everyone else.
+                guard dx != 0, abs(dx) > abs(dy) else { return event }
+                handler(dx)
+                return nil
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
     }
 }
