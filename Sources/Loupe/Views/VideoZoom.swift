@@ -50,12 +50,12 @@ final class VideoZoomState: ObservableObject {
     /// Clamp to the allowed range and, when returning to fit, re-center.
     func setMagnification(_ value: CGFloat) {
         let clamped = min(max(value, Self.minMagnification), Self.maxMagnification)
-        magnification = clamped
-        if !isZoomed {
-            offset = .zero
-        } else {
-            offset = clampedOffset(offset)
-        }
+        // @Published fires on every assignment, even an equal one. Skipping
+        // no-ops keeps a window resize (which calls this per layout pass) from
+        // re-rendering the whole player each time.
+        if magnification != clamped { magnification = clamped }
+        let newOffset = isZoomed ? clampedOffset(offset) : .zero
+        if offset != newOffset { offset = newOffset }
     }
 
     /// Pan by a drag delta, keeping the picture from being dragged off-screen.

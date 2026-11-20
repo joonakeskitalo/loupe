@@ -7,6 +7,7 @@ import Combine
 @MainActor
 final class VideoController: ObservableObject, PlaybackController {
     let player: AVPlayer
+    weak var syncGroup: PlaybackSyncGroup?
 
     @Published var isPlaying = false
     @Published var currentTime: Double = 0
@@ -87,8 +88,14 @@ final class VideoController: ObservableObject, PlaybackController {
         }
     }
 
-    func play() { player.play(); isPlaying = true }
-    func pause() { player.pause(); isPlaying = false }
+    func play() {
+        player.play(); isPlaying = true
+        syncGroup?.propagate(from: self) { $0.play() }
+    }
+    func pause() {
+        player.pause(); isPlaying = false
+        syncGroup?.propagate(from: self) { $0.pause() }
+    }
 
     func togglePlay() {
         if player.rate == 0 { play() } else { pause() }
@@ -106,6 +113,7 @@ final class VideoController: ObservableObject, PlaybackController {
         isScrubbing = true
         wasPlayingBeforeScrub = player.rate != 0
         if wasPlayingBeforeScrub { player.pause() }
+        syncGroup?.propagate(from: self) { $0.beginScrubbing() }
     }
 
     /// Called continuously as the scrubber is dragged. Updates the thumb
@@ -116,11 +124,13 @@ final class VideoController: ObservableObject, PlaybackController {
         currentTime = seconds
         pendingSeekTime = seconds
         dispatchPendingSeek()
+        syncGroup?.propagate(from: self) { $0.scrub(to: seconds) }
     }
 
     /// Call when the user releases the scrubber. Does a final precise seek to
     /// the drop point and resumes playback if it was playing before.
     func endScrubbing() {
+        syncGroup?.propagate(from: self) { $0.endScrubbing() }
         isScrubbing = false
         let target = pendingSeekTime ?? currentTime
         pendingSeekTime = nil
@@ -170,6 +180,7 @@ final class VideoController: ObservableObject, PlaybackController {
         currentTime = target
         pendingSeekTime = target
         dispatchPendingSeek()
+        syncGroup?.propagate(from: self) { $0.seek(to: target) }
     }
 
     /// Seeks to a fraction (0...1) of the total duration. Used by the number-key
@@ -198,6 +209,7 @@ final class VideoController: ObservableObject, PlaybackController {
             item.step(byCount: count)
             currentTime = player.currentTime().seconds
         }
+        syncGroup?.propagate(from: self) { $0.stepFrame(by: count) }
     }
 
     /// Stops playback and removes observers. Call when the view disappears.
@@ -326,6 +338,7 @@ struct AVVideoPlayerView: View {
 
     @StateObject private var controller: VideoController
     @StateObject private var zoom = VideoZoomState()
+    @Environment(\.playbackSyncGroup) private var syncGroup
 
     init(url: URL,
          onController: ((any PlaybackController) -> Void)? = nil,
@@ -365,10 +378,14 @@ struct AVVideoPlayerView: View {
             PlaybackControlBar(controller: controller)
         }
         .onAppear {
+            syncGroup?.register(controller)
             onController?(controller)
             onZoom?(zoom)
         }
-        .onDisappear { controller.teardown() }
+        .onDisappear {
+            syncGroup?.unregister(controller)
+            controller.teardown()
+        }
         .onChange(of: url) { _, newURL in
             controller.load(url: newURL)
             // A fresh item starts fitted, never inheriting the old zoom.
@@ -393,6 +410,7 @@ struct MPVVideoPlayerView: View {
 
     @StateObject private var controller: MPVController
     @StateObject private var zoom = VideoZoomState()
+    @Environment(\.playbackSyncGroup) private var syncGroup
 
     init(url: URL,
          onController: ((any PlaybackController) -> Void)? = nil,
@@ -423,10 +441,14 @@ struct MPVVideoPlayerView: View {
         }
         .onAppear {
             controller.start()
+            syncGroup?.register(controller)
             onController?(controller)
             onZoom?(zoom)
         }
-        .onDisappear { controller.teardown() }
+        .onDisappear {
+            syncGroup?.unregister(controller)
+            controller.teardown()
+        }
         .onChange(of: url) { _, newURL in
             controller.load(url: newURL)
             zoom.fit()

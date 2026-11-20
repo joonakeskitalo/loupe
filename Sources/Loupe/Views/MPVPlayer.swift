@@ -69,6 +69,8 @@ final class MPVController: ObservableObject, PlaybackController {
         }
     }
 
+    weak var syncGroup: PlaybackSyncGroup?
+
     /// The mpv client handle. `nil` only after teardown.
     fileprivate private(set) var mpv: OpaquePointer?
     /// The OpenGL render context, created once the GL view has a context.
@@ -326,7 +328,11 @@ final class MPVController: ObservableObject, PlaybackController {
         case "time-pos":
             guard !isScrubbing, prop.format == MPV_FORMAT_DOUBLE,
                   let v = prop.data?.assumingMemoryBound(to: Double.self).pointee else { return }
-            if v.isFinite { currentTime = v }
+            // mpv reports time-pos on every video frame. Publishing each one
+            // re-renders the control bar up to 60x/s on the main thread, which
+            // starves live window resizing. ~5 Hz is plenty for the scrubber;
+            // backward jumps (seeks, loops) always go through.
+            if v.isFinite, v < currentTime || v - currentTime >= 0.2 { currentTime = v }
         case "duration":
             guard prop.format == MPV_FORMAT_DOUBLE,
                   let v = prop.data?.assumingMemoryBound(to: Double.self).pointee else { return }
@@ -378,11 +384,13 @@ final class MPVController: ObservableObject, PlaybackController {
     func play() {
         setPause(false)
         isPlaying = true
+        syncGroup?.propagate(from: self) { $0.play() }
     }
 
     func pause() {
         setPause(true)
         isPlaying = false
+        syncGroup?.propagate(from: self) { $0.pause() }
     }
 
     func togglePlay() {
@@ -413,7 +421,7 @@ final class MPVController: ObservableObject, PlaybackController {
     }
 
     /// Absolute seek used by the percentage/skip hotkeys and the scrubber.
-    private func seekAbsolute(_ seconds: Double) {
+    private func seekAbsolute(_ seconds: Double, propagate: Bool = true) {
         guard let mpv else { return }
         let target: Double
         if duration.isFinite, duration > 0 {
@@ -424,6 +432,13 @@ final class MPVController: ObservableObject, PlaybackController {
         currentTime = target
         // mpv parses the time argument from a string; absolute seek.
         command("seek", String(format: "%.3f", target), "absolute")
+        if propagate {
+            syncGroup?.propagate(from: self) { $0.seek(to: target) }
+        }
+    }
+
+    func seek(to seconds: Double) {
+        seekAbsolute(seconds, propagate: false)
     }
 
     func stepFrame(by count: Int) {
@@ -434,20 +449,24 @@ final class MPVController: ObservableObject, PlaybackController {
         for _ in 0..<abs(count) {
             command(cmd)
         }
+        syncGroup?.propagate(from: self) { $0.stepFrame(by: count) }
     }
 
     func beginScrubbing() {
         isScrubbing = true
         wasPlayingBeforeScrub = isPlaying
         if wasPlayingBeforeScrub { setPause(true) }
+        syncGroup?.propagate(from: self) { $0.beginScrubbing() }
     }
 
     func scrub(to seconds: Double) {
         currentTime = seconds
-        seekAbsolute(seconds)
+        seekAbsolute(seconds, propagate: false)
+        syncGroup?.propagate(from: self) { $0.scrub(to: seconds) }
     }
 
     func endScrubbing() {
+        syncGroup?.propagate(from: self) { $0.endScrubbing() }
         isScrubbing = false
         if wasPlayingBeforeScrub { play() }
     }
@@ -537,6 +556,15 @@ final class MPVGLView: NSOpenGLView {
     /// Main-thread timer that polls `frameWanted` and renders. Decouples mpv's
     /// frame scheduling from AppKit's display cycle.
     private var renderTimer: Timer?
+
+    /// Time of the last render, so the timer doesn't re-render right after a
+    /// resize-driven render, and ticks since the last render (idle fallback).
+    private var lastRender: CFTimeInterval = 0
+    private var idleTicks = 0
+    /// Set when the surface size changed and needs a redraw.
+    private var needsRedraw = true
+    /// The GL swap interval currently set on the context.
+    private var swapInterval: GLint = -1
 
     init(controller: MPVController) {
         self.controller = controller
@@ -670,13 +698,31 @@ final class MPVGLView: NSOpenGLView {
     /// 60Hz is cheap when there's nothing new and guarantees frames reach the
     /// screen. We still clear the flag so it doesn't accumulate meaning.
     private func renderIfNeeded() {
-        _ = frameWanted.testAndClear()
+        let wanted = frameWanted.testAndClear()
+        // A resize pass just drew this size; don't block on a second swap.
+        if CACurrentMediaTime() - lastRender < 0.008 { return }
+        idleTicks += 1
+        // While paused with nothing new from mpv, skip the GL work entirely
+        // (a slow fallback tick still repaints in case a callback was missed).
+        guard wanted || needsRedraw || controller?.isPlaying == true || idleTicks >= 15 else { return }
         renderNow()
     }
 
     private func renderNow() {
         guard let context = openGLContext, let controller else { return }
         context.makeCurrentContext()
+        idleTicks = 0
+        needsRedraw = false
+
+        // vsync-blocked swaps stall the main thread for up to a frame each.
+        // During a live resize, layout passes render synchronously from
+        // reshape(), so turn vsync off there; otherwise keep it on.
+        let interval: GLint = window?.inLiveResize == true ? 0 : 1
+        if interval != swapInterval {
+            var value = interval
+            context.setValues(&value, for: .swapInterval)
+            swapInterval = interval
+        }
 
         let scale = window?.backingScaleFactor ?? 1
         let pxWidth = Int32(bounds.width * scale)
@@ -690,11 +736,13 @@ final class MPVGLView: NSOpenGLView {
         controller.render(fbo: 0, width: pxWidth, height: pxHeight)
         context.flushBuffer()
         controller.reportSwap()
+        lastRender = CACurrentMediaTime()
     }
 
     override func reshape() {
         super.reshape()
         // Redraw at the new size on the main thread.
+        needsRedraw = true
         renderNow()
     }
 

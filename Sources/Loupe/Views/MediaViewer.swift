@@ -32,6 +32,13 @@ struct MediaViewer: View {
     /// first having to click the image or a film-strip thumbnail.
     @FocusState private var isFocused: Bool
 
+    /// Mirror play/pause/seek across the videos in the multi-item view.
+    @AppStorage(PlaybackSyncGroup.defaultsKey) private var syncVideos = false
+
+    private var multiVideoCount: Int {
+        tiles.filter { $0.kind == .video || $0.kind == .audio }.count
+    }
+
     private var showingSingleVideo: Bool {
         !isMulti && (items.first?.kind == .video || items.first?.kind == .audio)
     }
@@ -534,6 +541,10 @@ struct MediaViewer: View {
                 }
                 .padding(2)
                 .background(.white.opacity(0.12), in: Capsule())
+
+                if multiVideoCount > 1 {
+                    syncToggle
+                }
             }
 
             if canShowFilmStrip {
@@ -549,6 +560,24 @@ struct MediaViewer: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Color(white: 0.08))
+    }
+
+    /// Toggle that keeps the videos in the multi-item view playing in step.
+    private var syncToggle: some View {
+        Button {
+            syncVideos.toggle()
+        } label: {
+            Image(systemName: "link")
+                .font(.body)
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 24)
+                .background(syncVideos ? Color.accentColor : .white.opacity(0.12), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .help(syncVideos ? "Videos play in sync (click to turn off)"
+                         : "Keep videos in sync (play, pause and seek together)")
     }
 
     /// One segment of the layout toggle; the active segment is filled with the
@@ -999,6 +1028,9 @@ private struct MultiGrid: View {
     @Bindable var model: BrowserModel
     let items: [MediaItem]
 
+    /// Links the tiles' video players so they can be kept in sync.
+    @State private var syncGroup = PlaybackSyncGroup()
+
     private let gap: CGFloat = 12
     private let outerPadding: CGFloat = 16
     private let captionHeight: CGFloat = 16
@@ -1064,6 +1096,7 @@ private struct MultiGrid: View {
             // reset when a grid position maps to a different image, rather than
             // inheriting the previous item's zoom.
             GridPreview(item: item)
+                .environment(\.playbackSyncGroup, syncGroup)
                 .id("\(item.id.absoluteString)#\(items[..<index].filter { $0.id == item.id }.count)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: 0.12))
