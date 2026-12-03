@@ -356,4 +356,27 @@ enum BulkRenamer {
         names(candidate).forEach(reserve)
         return candidate
     }
+
+    /// The XMP sidecars of a RAW file that should follow it to `newBase`
+    /// (`name.xmp` and/or `name.RAF.xmp`), with suffixes kept verbatim. Empty
+    /// for non-RAW files.
+    static func sidecars(of url: URL, renamedTo newBase: String) -> [Sidecar] {
+        guard ImageDecoding.isRAW(url) else { return [] }
+        let directory = url.deletingLastPathComponent()
+        let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .map { $0.lowercased() })
+        let actualNames = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let base = url.deletingPathExtension().lastPathComponent
+        var out: [Sidecar] = []
+        for candidate in ["\(base).xmp", "\(url.lastPathComponent).xmp"] {
+            guard names.contains(candidate.lowercased()),
+                  let actual = actualNames.first(where: { $0.lowercased() == candidate.lowercased() })
+            else { continue }
+            let suffix = String(actual.dropFirst(base.count))
+            out.append(Sidecar(
+                source: directory.appendingPathComponent(actual),
+                destination: directory.appendingPathComponent(newBase + suffix)))
+        }
+        return out
+    }
 }

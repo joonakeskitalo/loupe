@@ -256,7 +256,7 @@ private struct SingleItemInfo: View {
     private var infoSections: some View {
         VStack(alignment: .leading, spacing: 16) {
                 InfoSection(title: "General") {
-                    InfoRow(label: "Name", value: item.name)
+                    NameRow(model: model, item: item)
                     InfoRow(label: "Kind", value: kindLabel)
                     InfoRow(
                         label: "Size",
@@ -924,6 +924,85 @@ private struct InfoRow: View {
                 .textSelection(.enabled)
         }
         .font(.callout)
+    }
+}
+
+/// The file name with an inline editor for renaming just this file. Click the
+/// pencil (or double-click the name) to edit; Return saves, Esc cancels.
+private struct NameRow: View {
+    var model: BrowserModel
+    let item: MediaItem
+    @State private var isEditing = false
+    @State private var draft = ""
+    @State private var error: String?
+    @State private var isSaving = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if isEditing {
+                Text("Name").font(.callout).foregroundStyle(.secondary)
+                TextField("File name", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    .disabled(isSaving)
+                    .onSubmit { Task { await save() } }
+                    .onExitCommand { cancel() }
+                HStack {
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button("Cancel") { cancel() }
+                    Button("Rename") { Task { await save() } }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(isSaving || draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .controlSize(.small)
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Name").foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(item.name)
+                        .multilineTextAlignment(.trailing)
+                        .textSelection(.enabled)
+                    Button { begin() } label: { Image(systemName: "pencil") }
+                        .buttonStyle(.borderless)
+                        .help("Rename this file")
+                        .accessibilityLabel("Rename \(item.name)")
+                }
+                .font(.callout)
+            }
+        }
+        // A different file was selected: drop any edit in progress.
+        .onChange(of: item.id) { cancel() }
+    }
+
+    private func begin() {
+        draft = item.name
+        error = nil
+        isEditing = true
+        focused = true
+        // Select the base name so the extension is kept by default.
+        DispatchQueue.main.async {
+            guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+            let stemLength = (item.name as NSString).deletingPathExtension.utf16.count
+            editor.setSelectedRange(NSRange(location: 0, length: stemLength))
+        }
+    }
+
+    private func cancel() {
+        isEditing = false
+        error = nil
+    }
+
+    private func save() async {
+        guard !isSaving else { return }
+        isSaving = true
+        let message = await model.renameFile(item, to: draft)
+        isSaving = false
+        if let message { error = message } else { isEditing = false }
     }
 }
 

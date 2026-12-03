@@ -113,4 +113,61 @@ extension BrowserModel {
         let sourceImages = Set(plans.map { $0.source.standardizedFileURL })
         return renamed.filter { sourceImages.contains($0.old) }.count
     }
+
+    /// Renames one file to `newName` (full name, extension included), moving a
+    /// RAW's XMP sidecars with it. Returns nil on success (or when the name is
+    /// unchanged), otherwise a message to show the user. Never overwrites an
+    /// existing file.
+    func renameFile(_ item: MediaItem, to rawName: String) async -> String? {
+        let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard newName != item.name else { return nil }
+        guard !newName.isEmpty, newName != ".", newName != ".." else { return "Enter a file name." }
+        guard !newName.contains("/"), !newName.contains(":") else {
+            return "A name can't contain “/” or “:”."
+        }
+        let src = item.url
+        let directory = src.deletingLastPathComponent()
+        let dst = directory.appendingPathComponent(newName)
+        let newBase = dst.deletingPathExtension().lastPathComponent
+        let caseOnly = newName.lowercased() == item.name.lowercased()
+        let outcome: (done: [(URL, URL)], error: String?) = await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            if !caseOnly, fm.fileExists(atPath: dst.path) {
+                return ([], "A file named “\(newName)” already exists.")
+            }
+            let sidecars = BulkRenamer.sidecars(of: src, renamedTo: newBase)
+            var done: [(URL, URL)] = []
+            do {
+                if caseOnly {
+                    // Case-insensitive volumes treat the two names as one file,
+                    // so go through a temporary name.
+                    let temp = directory.appendingPathComponent(".loupe-rename-\(UUID().uuidString)")
+                    try fm.moveItem(at: src, to: temp)
+                    try fm.moveItem(at: temp, to: dst)
+                } else {
+                    try fm.moveItem(at: src, to: dst)
+                }
+                done.append((src.standardizedFileURL, dst.standardizedFileURL))
+            } catch {
+                return ([], error.localizedDescription)
+            }
+            for sidecar in sidecars {
+                guard sidecar.source.lastPathComponent != sidecar.destination.lastPathComponent,
+                      !fm.fileExists(atPath: sidecar.destination.path) else { continue }
+                do {
+                    try fm.moveItem(at: sidecar.source, to: sidecar.destination)
+                    done.append((sidecar.source.standardizedFileURL, sidecar.destination.standardizedFileURL))
+                } catch {
+                    NSLog("Loupe: failed to rename sidecar \(sidecar.source.path): \(error.localizedDescription)")
+                }
+            }
+            return (done, nil)
+        }.value
+        if !outcome.done.isEmpty {
+            var mapping: [URL: URL] = [:]
+            for pair in outcome.done { mapping[pair.0] = pair.1 }
+            applyRenameMapping(mapping)
+        }
+        return outcome.error
+    }
 }
