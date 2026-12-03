@@ -2155,11 +2155,22 @@ final class BrowserModel {
     /// such as building the word list.
     func scopeItemURLs() -> [URL] { scopedItems.map(\.url) }
 
-    /// Adds or removes a word from the word filter.
-    func toggleWord(_ word: String) {
+    /// File URLs currently displayed (after every filter), for background work
+    /// such as the word list.
+    func displayedItemURLs() -> [URL] { displayedItems.map(\.url) }
+
+    /// Click a word chip. A plain click replaces the word filter with just
+    /// this word (clicking the only active word clears it). An additive click
+    /// (Shift/Command) toggles it within the selection. Type and extension
+    /// filters are left alone.
+    func selectWord(_ word: String, additive: Bool) {
         let key = word.lowercased()
         withFilterMutation {
-            if selectedWords.contains(key) { selectedWords.remove(key) } else { selectedWords.insert(key) }
+            if additive {
+                if selectedWords.contains(key) { selectedWords.remove(key) } else { selectedWords.insert(key) }
+            } else {
+                selectedWords = selectedWords == [key] ? [] : [key]
+            }
         }
     }
 

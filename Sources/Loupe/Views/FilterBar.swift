@@ -50,7 +50,8 @@ struct FilterChip: View {
 /// the grid; hidden when the current scope has no items to filter.
 struct FilterBar: View {
     @Bindable var model: BrowserModel
-    @State private var showWords = false
+    /// Whether the row of filename-word chips is showing (remembered).
+    @AppStorage("showWordFilterBar") private var showWordBar = false
 
     var body: some View {
         let kinds = model.availableKindChips
@@ -62,6 +63,7 @@ struct FilterBar: View {
         // (and its Clear button) with the filter still silently applied.
         if kinds.count > 1 || exts.count > 1 || model.hasActiveChipFilters
             || kinds.reduce(0, { $0 + $1.count }) > 1 {
+            VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(kinds) { chip in
@@ -90,12 +92,7 @@ struct FilterBar: View {
                     }
 
                     Divider().frame(height: 20)
-                    wordsButton
-                    ForEach(model.selectedWords.sorted(), id: \.self) { word in
-                        FilterChip(title: word, systemImage: "textformat", isSelected: true) { _ in
-                            model.toggleWord(word)
-                        }
-                    }
+                    wordsToggle
                     // Note: AI category and person filters live in the sidebar
                     // (as expandable Categories/People lists), not here — those
                     // lists can grow long, so the sidebar suits them better.
@@ -117,105 +114,129 @@ struct FilterBar: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .background(.bar)
             .overlay(alignment: .bottom) {
                 Divider()
             }
+            if showWordBar {
+                WordBar(model: model)
+            }
+            }
         }
     }
 
-    /// Opens the picker of words common to the file names in this scope.
-    private var wordsButton: some View {
+    /// Shows or hides the row of filename-word chips.
+    private var wordsToggle: some View {
         Button {
-            showWords.toggle()
+            withAnimation(.easeInOut(duration: 0.15)) { showWordBar.toggle() }
         } label: {
-            Label("Words", systemImage: "text.magnifyingglass")
-                .font(.callout)
+            HStack(spacing: 5) {
+                Image(systemName: "text.word.spacing").font(.caption)
+                Text(model.selectedWords.isEmpty ? "Words" : "Words (\(model.selectedWords.count))")
+                    .font(.callout)
+                Image(systemName: showWordBar ? "chevron.up" : "chevron.down").font(.caption2)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .foregroundStyle(showWordBar ? Color.white : Color.primary)
+            .background(Capsule().fill(showWordBar ? Color.accentColor : Color.secondary.opacity(0.15)))
+            .overlay(Capsule().stroke(showWordBar ? Color.clear : Color.secondary.opacity(0.25), lineWidth: 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(Color.secondary.opacity(0.15)))
-        .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 1))
-        .help("Filter by words that appear in file names")
-        .popover(isPresented: $showWords, arrowEdge: .bottom) {
-            WordPicker(model: model)
-        }
+        .help(showWordBar ? "Hide the filename words bar" : "Show words that are common in file names")
     }
 }
 
-/// Popover listing words found in several file names (split on spaces, dashes,
-/// underscores, dots and other punctuation). Click words to select them; a file
-/// must contain every selected word.
-private struct WordPicker: View {
+/// A row of chips for words shared by several file names in the current scope
+/// (split on spaces, dashes, underscores, dots and other punctuation). Behaves
+/// like the type and extension chips: click to filter by one word, Shift- or
+/// ⌘-click to combine words (a file must contain all selected words).
+private struct WordBar: View {
     @Bindable var model: BrowserModel
     @State private var chips: [BrowserModel.WordChip] = []
     @State private var loaded = false
     @State private var query = ""
+    @State private var lastSearch = ""
+
+    /// Cap on chips so a huge folder doesn't build thousands of views; the
+    /// search field reaches the rest.
+    private static let maxChips = 150
+
+    /// Changes whenever the displayed files or the selected words change.
+    private var refreshKey: Int {
+        var hasher = Hasher()
+        hasher.combine(model.displayedSetRevision)
+        hasher.combine(model.selectedWords)
+        return hasher.finalize()
+    }
 
     private var visible: [BrowserModel.WordChip] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let matches = q.isEmpty ? chips : chips.filter { $0.word.contains(q) }
-        return Array(matches.prefix(300))
+        // Selected words first so they stay in view.
+        let selected = matches.filter { model.selectedWords.contains($0.word) }
+        let rest = matches.filter { !model.selectedWords.contains($0.word) }
+        return Array((selected + rest).prefix(Self.maxChips))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Common words in file names").font(.headline)
-                Spacer()
-                if !model.selectedWords.isEmpty {
-                    Button("Clear") {
-                        model.withFilterMutation { model.selectedWords = [] }
-                    }
-                    .buttonStyle(.link)
-                }
-            }
-            TextField("Search words", text: $query)
+        HStack(spacing: 8) {
+            TextField("Find word", text: $query)
                 .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 110)
             if !loaded {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 80)
-            } else if visible.isEmpty {
-                Text(chips.isEmpty ? "No words shared by two or more files." : "No matching words.")
+                ProgressView().controlSize(.small)
+                Spacer()
+            } else if chips.isEmpty {
+                Text("No words shared by two or more files")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 80)
+                Spacer()
             } else {
-                List(visible) { chip in
-                    Button {
-                        model.toggleWord(chip.word)
-                    } label: {
-                        HStack {
-                            Image(systemName: model.selectedWords.contains(chip.word)
-                                  ? "checkmark.square.fill" : "square")
-                                .foregroundStyle(model.selectedWords.contains(chip.word)
-                                                 ? Color.accentColor : .secondary)
-                            Text(chip.word)
-                            Spacer()
-                            Text("\(chip.count)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(visible) { chip in
+                            FilterChip(
+                                title: chip.word,
+                                count: chip.count,
+                                isSelected: model.selectedWords.contains(chip.word)
+                            ) { additive in
+                                model.selectWord(chip.word, additive: additive)
+                            }
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
-                .listStyle(.plain)
-                .frame(height: 260)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Files must contain all selected words.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .padding(12)
-        .frame(width: 280)
-        .task {
-            // Build the list off the main thread so the popover opens at once.
-            let urls = model.scopeItemURLs()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        // Rebuilt in the background when the shown set changes (new folder,
+        // search, filters).
+        .task(id: refreshKey) {
+            // Only debounce while the user is typing a search; chip clicks and
+            // filter changes refresh straight away so the row and the grid
+            // change together.
+            if model.searchText != lastSearch {
+                lastSearch = model.searchText
+                try? await Task.sleep(for: .milliseconds(250))
+                if Task.isCancelled { return }
+            }
+            // Words among the files shown right now, so the chips follow the
+            // search, type/extension filters and the selected words.
+            let urls = model.displayedItemURLs()
             let keep = model.selectedWords
             let result = await Task.detached(priority: .userInitiated) {
                 FilenameWords.commonWords(in: urls, keep: keep)
                     .map { BrowserModel.WordChip(word: $0.word, count: $0.count) }
             }.value
+            if Task.isCancelled { return }
             chips = result
             loaded = true
         }
