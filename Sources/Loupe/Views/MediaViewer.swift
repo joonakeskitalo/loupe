@@ -76,6 +76,9 @@ struct MediaViewer: View {
         model.displayedItems.count > 1
     }
 
+    /// Width always left for the media when the info sidebar is open.
+    private static let minMediaWidth: CGFloat = 320
+
     var body: some View {
         VStack(spacing: 0) {
             // Top chrome bar (close button) — separated from the media so it
@@ -85,6 +88,10 @@ struct MediaViewer: View {
             // Media area, with the optional info sidebar trailing it so the
             // sidebar sits beside the content (never over it) and spans the
             // same vertical band as the media.
+            // Measured so the sidebar can shrink in a narrow window instead of
+            // forcing the viewer wider than the window, which pushed the
+            // toolbar's trailing buttons off-screen.
+            GeometryReader { geo in
             HStack(spacing: 0) {
             ZStack {
                 Color.black
@@ -104,7 +111,8 @@ struct MediaViewer: View {
                         .onAppear { zoomCommand = .fit }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             // Right-click or Ctrl-click flags the shown item (single view only;
             // the multi grid flags the clicked tile, see `MultiGrid.cell`).
             .onSecondaryClick(isEnabled: !isMulti && !items.isEmpty) { model.toggleFlag() }
@@ -164,8 +172,9 @@ struct MediaViewer: View {
             // dark mode so it matches the viewer's black chrome regardless of
             // the system appearance.
             if model.showInfoSidebar {
-                ItemInfoSidebar(model: model)
+                ItemInfoSidebar(model: model, widthCap: max(0, geo.size.width - Self.minMediaWidth))
                     .environment(\.colorScheme, .dark)
+            }
             }
             }
 
@@ -560,6 +569,7 @@ struct MediaViewer: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background(Color(white: 0.08))
+        .zIndex(2)
     }
 
     /// Toggle that keeps the videos in the multi-item view playing in step.
