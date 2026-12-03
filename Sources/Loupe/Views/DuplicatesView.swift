@@ -36,7 +36,13 @@ struct DuplicatesView: View {
     }
 
     private static let tileSize: CGFloat = 150
-    private static let sidebarWidth: CGFloat = 320
+    private static let minSidebarWidth: CGFloat = 220
+    /// Space always left for the file grid.
+    private static let minContentWidth: CGFloat = 340
+    /// Preview sidebar width, adjustable by dragging its left edge.
+    @AppStorage("duplicatesSidebarWidth") private var sidebarWidth: Double = 320
+    /// Width when the current drag began.
+    @State private var dragStartWidth: Double?
 
     private var markedBytes: Int64 {
         marked.reduce(Int64(0)) { $0 + (lookup.sizes[$1] ?? 0) }
@@ -73,11 +79,15 @@ struct DuplicatesView: View {
             // can't hold focus or show a highlight through the dimmed overlay.
             header.disabled(previewing != nil)
             Divider()
-            HStack(spacing: 0) {
-                content
-                Divider()
-                previewSidebar
-                    .frame(width: Self.sidebarWidth)
+            GeometryReader { geo in
+                let maxWidth = max(Self.minSidebarWidth, geo.size.width - Self.minContentWidth)
+                let width = min(max(sidebarWidth, Self.minSidebarWidth), maxWidth)
+                HStack(spacing: 0) {
+                    content
+                    sidebarHandle(maxWidth: maxWidth, current: width)
+                    previewSidebar
+                        .frame(width: width)
+                }
             }
             Divider()
             footer.disabled(previewing != nil)
@@ -125,6 +135,31 @@ struct DuplicatesView: View {
             }
         }
         .padding(10)
+    }
+
+    /// Draggable divider between the grid and the preview sidebar.
+    private func sidebarHandle(maxWidth: CGFloat, current: CGFloat) -> some View {
+        Divider()
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = dragStartWidth ?? Double(current)
+                                dragStartWidth = start
+                                let proposed = start - Double(value.translation.width)
+                                sidebarWidth = min(max(proposed, Double(Self.minSidebarWidth)),
+                                                   Double(maxWidth))
+                            }
+                            .onEnded { _ in dragStartWidth = nil }
+                    )
+            }
+            .accessibilityHidden(true)
     }
 
     private var scopeText: String {
