@@ -17,6 +17,18 @@ struct DuplicatesView: View {
     @State private var cursor: URL?
     /// Transport of the video/audio currently in the preview, for its hotkeys.
     @State private var playback: (any PlaybackController)?
+    /// The file the sidebar player is loaded with. Trails `cursor` by a short
+    /// delay so holding an arrow key doesn't spin up a player per tile.
+    @State private var sidebarURL: URL?
+    /// Cached positions and sizes so key handling and the footer total don't
+    /// rescan every group.
+    @State private var lookup = Lookup()
+
+    private struct Lookup {
+        var position: [URL: (group: Int, item: Int)] = [:]
+        var sizes: [URL: Int64] = [:]
+        var flat: [MediaItem] = []
+    }
 
     private struct PreviewTarget: Equatable {
         let groupID: Int
@@ -27,9 +39,32 @@ struct DuplicatesView: View {
     private static let sidebarWidth: CGFloat = 320
 
     private var markedBytes: Int64 {
-        model.duplicateGroups.flatMap(\.items)
-            .filter { marked.contains($0.url) }
-            .reduce(Int64(0)) { $0 + $1.fileSize }
+        marked.reduce(Int64(0)) { $0 + (lookup.sizes[$1] ?? 0) }
+    }
+
+    private func rebuildLookup() {
+        var next = Lookup()
+        for (gi, group) in model.duplicateGroups.enumerated() {
+            for (ii, item) in group.items.enumerated() {
+                next.position[item.url] = (gi, ii)
+                next.sizes[item.url] = item.fileSize
+                next.flat.append(item)
+            }
+        }
+        lookup = next
+    }
+
+    private func group(containing url: URL) -> DuplicateGroup? {
+        let groups = model.duplicateGroups
+        if let pos = lookup.position[url], groups.indices.contains(pos.group),
+           groups[pos.group].items.contains(where: { $0.url == url }) {
+            return groups[pos.group]
+        }
+        return groups.first { $0.items.contains { $0.url == url } }
+    }
+
+    private func item(for url: URL) -> MediaItem? {
+        group(containing: url)?.items.first { $0.url == url }
     }
 
     var body: some View {
@@ -52,8 +87,9 @@ struct DuplicatesView: View {
         .background(ResizableSheet(minSize: CGSize(width: 760, height: 520)))
         .background(KeyCommandMonitor { handleKey($0) })
         .overlay { previewOverlay }
-        .onAppear { resetMarks() }
-        .onChange(of: model.duplicateRunID) { resetMarks() }
+        .onAppear { rebuildLookup(); resetMarks() }
+        .onChange(of: model.duplicateRunID) { rebuildLookup(); resetMarks() }
+        .task(id: cursor) { await syncSidebar() }
         .onDisappear { model.cancelDuplicateSearch() }
         .confirmationDialog(
             "Move \(marked.count) \(marked.count == 1 ? "file" : "files") to the Trash?",
@@ -131,7 +167,7 @@ struct DuplicatesView: View {
                     .padding(12)
                 }
                 .onChange(of: cursor) {
-                    if let cursor { withAnimation { proxy.scrollTo(cursor, anchor: .center) } }
+                    if let cursor { proxy.scrollTo(cursor, anchor: .center) }
                 }
             }
         }
@@ -144,7 +180,8 @@ struct DuplicatesView: View {
     }
 
     private func groupView(_ group: DuplicateGroup) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let keptCount = group.items.reduce(0) { $0 + (marked.contains($1.url) ? 0 : 1) }
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label(
                     group.kind == .exact ? "Exact copies" : "Similar \(group.similarNoun)",
@@ -158,95 +195,29 @@ struct DuplicatesView: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(group.items) { item in
-                        tile(item, in: group)
+                        let isMarked = marked.contains(item.url)
+                        DuplicateTile(
+                            item: item,
+                            detail: detail(for: item, in: group),
+                            size: Self.tileSize,
+                            isMarked: isMarked,
+                            isCursor: cursor == item.url,
+                            isSoleKeeper: !isMarked && keptCount == 1,
+                            onSelect: { cursor = item.url },
+                            onToggle: { cursor = item.url; toggle(item.url) },
+                            onPreview: {
+                                cursor = item.url
+                                previewing = PreviewTarget(groupID: group.id, url: item.url)
+                            },
+                            onKeepOnly: { cursor = item.url; keepOnly(item.url) }
+                        )
+                        .equatable()
+                        .id(item.url)
                     }
                 }
                 .padding(.bottom, 4)
             }
         }
-    }
-
-    private func tile(_ item: MediaItem, in group: DuplicateGroup) -> some View {
-        let isMarked = marked.contains(item.url)
-        let isCursor = cursor == item.url
-        return VStack(alignment: .leading, spacing: 3) {
-            ZStack(alignment: .topLeading) {
-                DuplicateThumbnail(item: item, size: Self.tileSize)
-                    .frame(width: Self.tileSize, height: Self.tileSize)
-                    .background(Color.secondary.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .opacity(isMarked ? 0.45 : 1)
-                Text(isMarked ? "Remove" : "Keep")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(isMarked ? Color.red : Color.green, in: Capsule())
-                    .foregroundStyle(.white)
-                    .padding(6)
-                    .accessibilityHidden(true)
-                Toggle(isOn: Binding(
-                    get: { marked.contains(item.url) },
-                    set: { _ in cursor = item.url; toggle(item, in: group) }
-                )) {
-                    Text("Mark \(item.name) for removal")
-                }
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .help(isMarked ? "Keep this file" : "Mark for removal")
-                .padding(6)
-                .frame(width: Self.tileSize, height: Self.tileSize, alignment: .topTrailing)
-                Button {
-                    cursor = item.url
-                    previewing = PreviewTarget(groupID: group.id, url: item.url)
-                } label: {
-                    Image(systemName: "eye.circle.fill")
-                        .font(.title2)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .black.opacity(0.55))
-                }
-                .buttonStyle(.plain)
-                .help("Preview")
-                .accessibilityLabel("Preview \(item.name)")
-                .padding(6)
-                .frame(width: Self.tileSize, height: Self.tileSize, alignment: .bottomTrailing)
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isMarked ? Color.red.opacity(0.7) : Color.green.opacity(0.7), lineWidth: 2)
-            )
-            Text(item.name).font(.caption).lineLimit(1)
-            Text(detail(for: item, in: group))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text(item.parentDirectory.lastPathComponent)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-        }
-        .frame(width: Self.tileSize)
-        .padding(4)
-        .background(
-            isCursor ? Color.accentColor.opacity(0.2) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 9))
-        .contentShape(Rectangle())
-        .id(item.url)
-        .onTapGesture(count: 2) {
-            cursor = item.url
-            previewing = PreviewTarget(groupID: group.id, url: item.url)
-        }
-        .onTapGesture { cursor = item.url }
-        .contextMenu {
-            Button("Preview") {
-                cursor = item.url
-                previewing = PreviewTarget(groupID: group.id, url: item.url)
-            }
-            Button("Keep Only This One") { keepOnly(item, in: group) }
-            Button("Show in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
-            }
-        }
-        .help(item.url.path)
     }
 
     private func detail(for item: MediaItem, in group: DuplicateGroup) -> String {
@@ -270,21 +241,31 @@ struct DuplicatesView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
             Divider()
-            if let (group, item) = cursorItem(in: model.duplicateGroups) {
+            if let (group, item) = cursorItem() {
                 Group {
                     if previewing != nil {
                         // The modal preview owns playback; avoid two players.
                         sidebarPlaceholder("Previewing…", symbol: "eye")
+                    } else if let url = sidebarURL, let shown = self.item(for: url) {
+                        SidebarPreview(url: shown.url, kind: shown.kind)
+                            .id(shown.url)
                     } else {
-                        switch item.kind {
-                        case .video, .audio: VideoPlayerView(url: item.url)
-                        default: QuickLookView(url: item.url)
-                        }
+                        Color.clear
                     }
                 }
-                .id(item.url)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
+                HStack {
+                    let isMarked = marked.contains(item.url)
+                    Button(isMarked ? "Keep" : "Remove") { toggle(item.url) }
+                        .help("Flip this file between keep and remove (Space)")
+                    Button("Keep Only This") { keepOnly(item.url) }
+                        .help("Keep this file and mark every other file in its group for removal (K)")
+                }
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.name).font(.caption.weight(.semibold))
                         .lineLimit(2).truncationMode(.middle)
@@ -368,8 +349,9 @@ struct DuplicatesView: View {
                         }
                         .disabled(group.items.count < 2)
                         Spacer()
+                        Button("Keep Only This") { keepOnly(item.url) }
                         Button(isMarked ? "Keep This File" : "Mark for Removal") {
-                            toggle(item, in: group)
+                            toggle(item.url)
                         }
                         Button("Close") { previewing = nil }
                             .keyboardShortcut(.cancelAction)
@@ -433,7 +415,7 @@ struct DuplicatesView: View {
 
     /// Handles a key from the window-level monitor; returns true if consumed.
     /// Grid: arrows move the cursor (←/→ through the files in order, ↑/↓ between
-    /// groups), Space / Return toggle Keep/Remove (double-click opens the preview). Preview: ←/→ step
+    /// groups), Space / Return toggle Keep/Remove, K keeps only the cursor file in its group (double-click opens the preview). Preview: ←/→ step
     /// through the group's files, Return toggles Keep/Remove.
     private func handleKey(_ code: UInt16) -> Bool {
         guard !confirmTrash, !model.isFindingDuplicates else { return false }
@@ -447,7 +429,8 @@ struct DuplicatesView: View {
             switch code {
             case 123: step(-1, in: group, from: index); return true
             case 124: step(1, in: group, from: index); return true
-            case 36, 76: toggle(group.items[index], in: group); return true
+            case 36, 76: toggle(group.items[index].url); return true
+            case 40: keepOnly(group.items[index].url); return true
             default: return false
             }
         }
@@ -457,26 +440,28 @@ struct DuplicatesView: View {
             moveCursor(code, in: groups)
             return true
         case 49, 36, 76:
-            guard let (group, item) = cursorItem(in: groups) else { return false }
-            toggle(item, in: group)
+            guard let cursor else { return false }
+            toggle(cursor)
+            return true
+        case 40:
+            guard let cursor else { return false }
+            keepOnly(cursor)
             return true
         default:
             return false
         }
     }
 
-    private func cursorItem(in groups: [DuplicateGroup]) -> (DuplicateGroup, MediaItem)? {
-        guard let cursor else { return nil }
-        for group in groups {
-            if let item = group.items.first(where: { $0.url == cursor }) { return (group, item) }
-        }
-        return nil
+    private func cursorItem() -> (DuplicateGroup, MediaItem)? {
+        guard let cursor, let group = group(containing: cursor),
+              let item = group.items.first(where: { $0.url == cursor })
+        else { return nil }
+        return (group, item)
     }
 
     private func moveCursor(_ code: UInt16, in groups: [DuplicateGroup]) {
-        guard let current = cursor,
-              let gi = groups.firstIndex(where: { $0.items.contains { $0.url == current } }),
-              let ii = groups[gi].items.firstIndex(where: { $0.url == current })
+        guard let current = cursor, let pos = lookup.position[current],
+              groups.indices.contains(pos.group)
         else {
             cursor = groups.first?.items.first?.url
             return
@@ -484,15 +469,17 @@ struct DuplicatesView: View {
         switch code {
         case 123, 124:
             // Walk the files in display order, crossing group boundaries.
-            let flat = groups.flatMap(\.items)
-            guard let pos = flat.firstIndex(where: { $0.url == current }) else { return }
-            let next = min(max(pos + (code == 124 ? 1 : -1), 0), flat.count - 1)
-            cursor = flat[next].url
+            guard let flatIndex = lookup.flat.firstIndex(where: { $0.url == current }) else {
+                cursor = groups.first?.items.first?.url
+                return
+            }
+            let next = min(max(flatIndex + (code == 124 ? 1 : -1), 0), lookup.flat.count - 1)
+            cursor = lookup.flat[next].url
         default:
-            let target = gi + (code == 125 ? 1 : -1)
+            let target = pos.group + (code == 125 ? 1 : -1)
             guard groups.indices.contains(target) else { return }
             let items = groups[target].items
-            cursor = items[min(ii, items.count - 1)].url
+            cursor = items[min(pos.item, items.count - 1)].url
         }
     }
 
@@ -527,20 +514,33 @@ struct DuplicatesView: View {
 
     /// Flips a file between keep and remove, but never marks a group's last
     /// remaining kept file.
-    private func toggle(_ item: MediaItem, in group: DuplicateGroup) {
-        if marked.contains(item.url) {
-            marked.remove(item.url)
+    private func toggle(_ url: URL) {
+        if marked.contains(url) {
+            marked.remove(url)
         } else {
+            guard let group = group(containing: url) else { return }
             let keptCount = group.items.filter { !marked.contains($0.url) }.count
             guard keptCount > 1 else { return }
-            marked.insert(item.url)
+            marked.insert(url)
         }
     }
 
-    private func keepOnly(_ item: MediaItem, in group: DuplicateGroup) {
+    /// Keeps `url` and marks every other file in its group for removal.
+    private func keepOnly(_ url: URL) {
+        guard let group = group(containing: url) else { return }
         for other in group.items {
-            if other.url == item.url { marked.remove(other.url) } else { marked.insert(other.url) }
+            if other.url == url { marked.remove(other.url) } else { marked.insert(other.url) }
         }
+    }
+
+    /// Loads the sidebar player for the cursor tile once it has settled.
+    private func syncSidebar() async {
+        guard let target = cursor else { sidebarURL = nil; return }
+        if sidebarURL != nil {
+            try? await Task.sleep(for: .milliseconds(200))
+            if Task.isCancelled { return }
+        }
+        sidebarURL = target
     }
 
     private func trashMarked() {
@@ -550,7 +550,8 @@ struct DuplicatesView: View {
             await model.trashDuplicates(urls)
             // Remaining marks are the ones that failed to trash; drop any whose
             // file is gone so the count stays honest.
-            let present = Set(model.duplicateGroups.flatMap { $0.items.map(\.url) })
+            rebuildLookup()
+            let present = Set(lookup.sizes.keys)
             marked.formIntersection(present)
             if let target = previewing, !present.contains(target.url) { previewing = nil }
             if let c = cursor, !present.contains(c) { cursor = model.duplicateGroups.first?.items.first?.url }
@@ -563,6 +564,129 @@ struct DuplicatesView: View {
     }
 }
 
+/// The sidebar's live preview. A separate value view so SwiftUI skips it when
+/// only marks or the cursor highlight change.
+private struct SidebarPreview: View {
+    let url: URL
+    let kind: MediaKind
+
+    var body: some View {
+        switch kind {
+        case .video, .audio: VideoPlayerView(url: url)
+        default: QuickLookView(url: url)
+        }
+    }
+}
+
+/// One file in a duplicate group. Compared by value (closures excluded) so a
+/// mark or cursor change only re-renders the tiles whose state changed.
+private struct DuplicateTile: View, Equatable {
+    let item: MediaItem
+    let detail: String
+    let size: CGFloat
+    let isMarked: Bool
+    let isCursor: Bool
+    /// True when this is the only file left to keep in its group.
+    let isSoleKeeper: Bool
+    let onSelect: () -> Void
+    let onToggle: () -> Void
+    let onPreview: () -> Void
+    let onKeepOnly: () -> Void
+
+    nonisolated static func == (l: Self, r: Self) -> Bool {
+        l.item == r.item && l.detail == r.detail && l.size == r.size
+            && l.isMarked == r.isMarked && l.isCursor == r.isCursor
+            && l.isSoleKeeper == r.isSoleKeeper
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ZStack(alignment: .topLeading) {
+                DuplicateThumbnail(item: item, size: size)
+                    .frame(width: size, height: size)
+                    .background(Color.secondary.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .opacity(isMarked ? 0.45 : 1)
+                // Instant single/double click (SwiftUI's competing tap
+                // gestures delay the single click).
+                ClickCatcher(onSingle: { _ in onSelect() }, onDouble: { _ in onPreview() })
+                    .frame(width: size, height: size)
+                Text(isMarked ? "Remove" : "Keep")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(isMarked ? Color.red : Color.green, in: Capsule())
+                    .foregroundStyle(.white)
+                    .padding(6)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                Toggle(isOn: Binding(get: { isMarked }, set: { _ in onToggle() })) {
+                    Text("Mark \(item.name) for removal")
+                }
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help(isMarked ? "Keep this file" : "Mark for removal")
+                .padding(6)
+                .frame(width: size, height: size, alignment: .topTrailing)
+                Button(action: onKeepOnly) {
+                    Image(systemName: "star.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .green.opacity(isSoleKeeper ? 0.4 : 0.85))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSoleKeeper)
+                .help("Keep only this file, remove the others in the group (K)")
+                .accessibilityLabel("Keep only \(item.name)")
+                .padding(6)
+                .frame(width: size, height: size, alignment: .bottomLeading)
+                Button(action: onPreview) {
+                    Image(systemName: "eye.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                .help("Preview")
+                .accessibilityLabel("Preview \(item.name)")
+                .padding(6)
+                .frame(width: size, height: size, alignment: .bottomTrailing)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isMarked ? Color.red.opacity(0.7) : Color.green.opacity(0.7), lineWidth: 2)
+                    .allowsHitTesting(false)
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.name).font(.caption).lineLimit(1)
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(item.parentDirectory.lastPathComponent)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(ClickCatcher(onSingle: { _ in onSelect() }, onDouble: { _ in onPreview() }))
+        }
+        .frame(width: size)
+        .padding(4)
+        .background(
+            isCursor ? Color.accentColor.opacity(0.2) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 9))
+        .contextMenu {
+            Button("Preview", action: onPreview)
+            Button("Keep Only This One", action: onKeepOnly)
+            Button("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([item.url])
+            }
+        }
+        .help(item.url.path)
+    }
+}
+
 /// A square thumbnail loaded through the shared provider.
 private struct DuplicateThumbnail: View {
     let item: MediaItem
@@ -570,8 +694,11 @@ private struct DuplicateThumbnail: View {
     @State private var image: NSImage?
 
     var body: some View {
-        Group {
-            if let image {
+        // A tile recreated after scrolling away paints from the cache on its
+        // first frame instead of flashing the fallback icon.
+        let shown = image ?? ThumbnailProvider.shared.cachedThumbnail(for: item.url)
+        return Group {
+            if let image = shown {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
