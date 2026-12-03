@@ -1208,6 +1208,11 @@ final class BrowserModel {
         didSet { requestClampSelection() }
     }
 
+    /// Active filename-word filters, lowercased. A file must contain every
+    /// selected word in its name (empty = no word filter).
+    var selectedWords: Set<String> = [] {
+        didSet { requestClampSelection() }
+    }
     /// Whether the full-screen/detail viewer is presented.
     /// Mutually exclusive with the bottom audio player: opening the viewer
     /// closes the player (which stops its audio).
@@ -1727,6 +1732,11 @@ final class BrowserModel {
         let availableExts = Set(allItems.map { $0.url.pathExtension.lowercased() })
         selectedKinds.formIntersection(availableKinds)
         selectedExtensions.formIntersection(availableExts)
+        if !selectedWords.isEmpty {
+            var available: Set<String> = []
+            for item in allItems { available.formUnion(FilenameWords.words(in: item.url)) }
+            selectedWords.formIntersection(available)
+        }
     }
 
     /// All directory URLs across every root's tree (used to validate the
@@ -2072,6 +2082,10 @@ final class BrowserModel {
            !selectedExtensions.contains(item.url.pathExtension.lowercased()) {
             return false
         }
+        if !selectedWords.isEmpty,
+           !selectedWords.isSubset(of: FilenameWords.words(in: item.url)) {
+            return false
+        }
         return true
     }
 
@@ -2128,7 +2142,25 @@ final class BrowserModel {
     }
 
     var hasActiveChipFilters: Bool {
-        !selectedKinds.isEmpty || !selectedExtensions.isEmpty
+        !selectedKinds.isEmpty || !selectedExtensions.isEmpty || !selectedWords.isEmpty
+    }
+
+    struct WordChip: Identifiable, Hashable {
+        let word: String
+        let count: Int
+        var id: String { word }
+    }
+
+    /// Snapshot of the file URLs in the current scope, for background work
+    /// such as building the word list.
+    func scopeItemURLs() -> [URL] { scopedItems.map(\.url) }
+
+    /// Adds or removes a word from the word filter.
+    func toggleWord(_ word: String) {
+        let key = word.lowercased()
+        withFilterMutation {
+            if selectedWords.contains(key) { selectedWords.remove(key) } else { selectedWords.insert(key) }
+        }
     }
 
     /// Click a type chip. A plain click replaces the whole chip filter with
@@ -2172,6 +2204,7 @@ final class BrowserModel {
         withFilterMutation {
             selectedKinds = []
             selectedExtensions = []
+            selectedWords = []
         }
     }
 
