@@ -623,6 +623,9 @@ final class MPVGLView: NSOpenGLView {
             // Yield entirely while the tag-input overlay is focused, so J/L/K/
             // Space type into the tag field instead of driving the video.
             if MainActor.assumeIsolated({ TagInputState.isActive }) { return event }
+            // Likewise while any text field (e.g. the sidebar's rename field)
+            // is being edited: arrows move its caret, keys type into it.
+            if window.firstResponder is NSText { return event }
 
             // Leave modified combos (⌘/⌃/⌥) to their own shortcuts.
             let modified = !event.modifierFlags

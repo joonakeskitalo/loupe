@@ -271,6 +271,8 @@ struct MediaViewer: View {
     /// item at a time; without Shift it pages the whole set by its size
     /// (single-step when one item is shown).
     private func handleArrow(forward: Bool, shift: Bool) -> KeyPress.Result {
+        // A text field being edited (sidebar rename, tag entry) owns the arrows.
+        if NSApp.keyWindow?.firstResponder is NSText { return .ignored }
         let direction = forward ? 1 : -1
         if shift {
             model.extendViewerSelection(by: direction)

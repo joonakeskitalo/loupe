@@ -274,7 +274,9 @@ final class BrowserModel {
     /// True while the sidebar's "Add tag…" field has keyboard focus.
     var isTagFieldFocused = false
     /// Single-key hotkeys must stand down while the user is typing a tag.
-    var isTagEntryActive: Bool { showTagInput || isTagFieldFocused }
+    var isTagEntryActive: Bool { showTagInput || isTagFieldFocused || isRenameFieldFocused }
+    /// True while the sidebar's single-file rename field has keyboard focus.
+    var isRenameFieldFocused = false
 
     /// The bulk-rename panel's settings (prefix/suffix, numbering, date, etc.).
     /// Held on the model — which lives for the window/tab's lifetime — rather

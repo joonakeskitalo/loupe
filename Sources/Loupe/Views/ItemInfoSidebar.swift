@@ -977,6 +977,9 @@ private struct NameRow: View {
         }
         // A different file was selected: drop any edit in progress.
         .onChange(of: item.id) { cancel() }
+        // Single-key hotkeys (viewer and grid) stand down while typing here.
+        .onChange(of: focused) { _, isFocused in model.isRenameFieldFocused = isFocused }
+        .onDisappear { model.isRenameFieldFocused = false }
     }
 
     private func begin() {
@@ -993,6 +996,7 @@ private struct NameRow: View {
     }
 
     private func cancel() {
+        focused = false
         isEditing = false
         error = nil
     }
